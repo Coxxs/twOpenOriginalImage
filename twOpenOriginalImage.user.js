@@ -4,7 +4,7 @@
 // @namespace       http://furyu.hatenablog.com/
 // @author          furyu
 // @license         MIT
-// @version         0.1.22
+// @version         0.1.23
 // @include         http://twitter.com/*
 // @include         https://twitter.com/*
 // @include         https://x.com/*
@@ -174,7 +174,8 @@ var DEBUG = false,
     is_media_url = make_is_url_function( /^https?:\/\/pbs\.twimg\.com\/media\// ),
     is_react_page = ( () => {
         const
-            is_react_page = !! d.querySelector( 'div#react-root' );
+            // [2026.11] 新UI(A/Bテスト)では div#react-root が無い場合があるため、twitter/x.com なら常に React 版として扱う
+            is_react_page = ( !! d.querySelector( 'div#react-root' ) ) || is_twitter();
         return () => is_react_page;
     } )(),
     is_react_twitter = ( () => {
@@ -468,6 +469,11 @@ function is_night_mode() {
         //}
         */
         try {
+            // [2026.11] 新UIでは <html data-theme="light|dim|dark"> でテーマが分かる
+            const theme = d.documentElement.getAttribute( 'data-theme' );
+            if ( theme ) {
+                return ( theme != 'light' );
+            }
             return ( body_computed_style.backgroundColor != 'rgb(255, 255, 255)' );
             // [2019.08.07] メニューがサイドバーの「ダークモード」から、「もっと見る」＞「表示」＞「背景画像」に変更、種類も3種になった
             // → document.body の background-color で判定（デフォルト: rgb(255, 255, 255)・ダークブルー: rgb(21, 32, 43)・ブラック: rgb(0, 0, 0)）
@@ -954,7 +960,87 @@ function is_tweet_detail_on_react_twitter( tweet ) {
 } // end of is_tweet_detail_on_react_twitter()
 
 
+// ----- [2026.11] 新UI (A/Bテスト) 対応 -----
+// 新UIの特徴: <article> に role / data-testid が無い、エンゲージメントボタンに [data-engagement-action]、
+// 画像は <div inert> 内にあり、兄弟要素の <a href=".../photo/N" aria-label="View media"> が覆いかぶさっている
+var NEW_UI_MEDIA_IMG_SELECTOR = 'img[src*="//pbs.twimg.com/media/"]',
+    NEW_UI_MEDIA_LINK_SELECTOR = 'a[href*="/photo/"]';
+
+
+function is_new_ui_tweet( tweet ) {
+    return ( tweet?.tagName == 'ARTICLE' ) && ( ! tweet.hasAttribute( 'role' ) ) && ( !! tweet.querySelector( '[data-engagement-action]' ) );
+} // end of is_new_ui_tweet()
+
+
+function get_new_ui_tweets( node ) {
+    return to_array( node.querySelectorAll( 'article:not([role])' ) ).filter( is_new_ui_tweet );
+} // end of get_new_ui_tweets()
+
+
+function belongs_to_tweet_on_new_ui( element, tweet ) {
+    // 入れ子の <article>（引用ツイート等）内の要素は除外
+    return ( element.closest( 'article' ) === tweet );
+} // end of belongs_to_tweet_on_new_ui()
+
+
+function get_media_link_on_new_ui( img ) {
+    // 画像を包むリンク、または画像に最も近い祖先要素内の /photo/ リンク（新UIでは画像の兄弟要素）
+    const wrapping_link = img.closest( NEW_UI_MEDIA_LINK_SELECTOR );
+    if ( wrapping_link ) {
+        return wrapping_link;
+    }
+    for ( let node = img.parentElement; node; node = node.parentElement ) {
+        const link = node.querySelector( NEW_UI_MEDIA_LINK_SELECTOR );
+        if ( link || ( node.tagName == 'ARTICLE' ) ) {
+            return link;
+        }
+    }
+    return null;
+} // end of get_media_link_on_new_ui()
+
+
+function get_tweet_link_on_new_ui( tweet ) {
+    const
+        location_tweet_id = get_tweet_id_from_tweet_url( location.href ),
+        links = to_array( tweet.querySelectorAll( 'a[href*="/status/"]' ) ).filter( ( link ) => {
+            return belongs_to_tweet_on_new_ui( link, tweet ) && /^\/[^\/]+\/status(?:es)?\/\d+\/?$/.test( link.pathname );
+        } );
+    // 個別ツイートページでは、引用ツイートより表示中のツイート自身へのリンクを優先
+    return links.find( ( link ) => location_tweet_id && ( get_tweet_id_from_tweet_url( link.href ) == location_tweet_id ) ) || links[ 0 ] || null;
+} // end of get_tweet_link_on_new_ui()
+
+
+function is_quoted_image_on_new_ui( img, tweet ) {
+    if ( ! belongs_to_tweet_on_new_ui( img, tweet ) ) {
+        return true;
+    }
+    const
+        media_tweet_id = get_tweet_id_from_tweet_url( get_media_link_on_new_ui( img )?.href ?? '' ),
+        tweet_id = get_tweet_id_from_tweet_url( get_tweet_link_on_new_ui( tweet )?.href ?? '' );
+    return !! ( media_tweet_id && tweet_id && ( media_tweet_id != tweet_id ) );
+} // end of is_quoted_image_on_new_ui()
+
+
+function get_user_info_on_new_ui( tweet ) {
+    const
+        username = get_tweet_link_on_new_ui( tweet )?.pathname.split( '/' )[ 1 ] ?? '',
+        profile_path = '/' + username.toLowerCase(),
+        profile_link = username ? to_array( tweet.querySelectorAll( 'a[href]' ) ).find( ( link ) => {
+            return belongs_to_tweet_on_new_ui( link, tweet ) && ( link.pathname.replace( /\/$/, '' ).toLowerCase() == profile_path ) && link.querySelector( '[dir="auto"]' );
+        } ) : null,
+        fullname_container = profile_link?.querySelector( '[dir="auto"]' );
+    return {
+        username,
+        fullname : fullname_container ? get_text_from_element( fullname_container ).trim() : '',
+    };
+} // end of get_user_info_on_new_ui()
+
+
 function get_tweet_link_on_react_twitter( tweet ) {
+    if ( is_new_ui_tweet( tweet ) ) {
+        return get_tweet_link_on_new_ui( tweet );
+    }
+
     var tweet_link,
         timestamp_container = tweet.querySelector( [
             'a[role="link"][href^="/"][href*="/status/"] time:last-of-type',
@@ -3175,7 +3261,10 @@ function initialize( user_options ) {
                 timestamp_container,
                 timestamp_ms;
             
-            if ( is_react_page() ) {
+            if ( is_new_ui_tweet( tweet ) ) {
+                ( { fullname, username } = get_user_info_on_new_ui( tweet ) );
+            }
+            else if ( is_react_page() ) {
                 //fullname_container = tweet.querySelector( 'a[role="link"] [dir="auto"] > span > span[dir="auto"]' );
                 fullname_container = tweet.querySelector( 'a[role="link"] [dir="auto"] > span' );
                 //fullname = ( fullname_container ) ? fullname_container.textContent.trim() : '';
@@ -3939,6 +4028,11 @@ function initialize( user_options ) {
                     offset;
                 
                 try {
+                    if ( is_new_ui_tweet( tweet ) ) {
+                        number = parseInt( get_media_link_on_new_ui( img_object ).href.replace( /^.*\/photo\//, '' ), 10 );
+                        offset = is_quoted_image_on_new_ui( img_object, tweet ) ? 10 : 0;
+                        return offset + number;
+                    }
                     number = parseInt( search_ancestor_by_attribute( img_object, 'href' ).href.replace( /^.*\/photo\//, '' ), 10 );
                     if ( is_react_page() ) {
                         //offset = ( search_ancestor_by_attribute( img_object, 'role', 'blockquote' ) ) ? 10 : 0;
@@ -3958,7 +4052,15 @@ function initialize( user_options ) {
             function get_img_objects( container ) {
                 var img_objects = [];
                 
-                if ( is_react_page() ) {
+                if ( is_new_ui_tweet( container ) ) {
+                    img_objects = to_array( container.querySelectorAll( NEW_UI_MEDIA_IMG_SELECTOR ) ).filter( ( img_object ) => {
+                        if ( ! get_media_link_on_new_ui( img_object ) ) {
+                            return false;
+                        }
+                        return OPTIONS.SHOW_IMAGES_OF_QUOTE_TWEET || ( ! is_quoted_image_on_new_ui( img_object, container ) );
+                    } ).sort( ( img_object1, img_object2 ) => get_img_number( img_object1 ) - get_img_number( img_object2 ) );
+                }
+                else if ( is_react_page() ) {
                     img_objects = to_array( container.querySelectorAll( 'div[aria-label] > img[src*="//pbs.twimg.com/media/"]' ) ).filter( ( img_object ) => {
                         if ( OPTIONS.SHOW_IMAGES_OF_QUOTE_TWEET ) {
                             return true;
@@ -4092,7 +4194,12 @@ function initialize( user_options ) {
             
             if ( is_react_page() ) {
                 if ( ! action_list ) {
-                    if ( is_tweet_detail_on_react_twitter( tweet ) ) {
+                    if ( is_new_ui_tweet( tweet ) ) {
+                        // 新UI: エンゲージメントボタンの並び ([role="group"]、無ければボタンの親要素) に追加
+                        const first_action = to_array( tweet_container.querySelectorAll( '[data-engagement-action]' ) ).find( ( element ) => belongs_to_tweet_on_new_ui( element, tweet ) );
+                        action_list = first_action ? ( first_action.closest( '[role="group"]' ) || first_action.parentElement ) : null;
+                    }
+                    else if ( is_tweet_detail_on_react_twitter( tweet ) ) {
                         action_list = get_tweet_link_on_react_twitter( tweet );
                         if ( action_list ) {
                             action_list = action_list.parentNode;
@@ -4148,6 +4255,10 @@ function initialize( user_options ) {
             if ( is_react_page() ) {
                 button_container.setAttribute( 'data-image-number', img_objects.length );
                 if ( is_react_tweetdeck() ) {
+                }
+                else if ( is_new_ui_tweet( tweet ) ) {
+                    // 新UI: flex レイアウトの [role="group"] 内に配置
+                    Object.assign( button_container.style, { display : 'flex', alignItems : 'center', flexShrink : '0' } );
                 }
                 else {
                     button_container.style.cssFloat = 'right';
@@ -4222,17 +4333,22 @@ function initialize( user_options ) {
                             
                             if ( ! tweet_url ) {
                                 try {
-                                    tweet_url = tweet.querySelector( 'a[role="link"][href$="/photo/1"]' ).href.replace( /\/photo\/1$/, '' );
+                                    tweet_url = tweet.querySelector( 'a[href$="/photo/1"]' ).href.replace( /\/photo\/1$/, '' );
                                 }
                                 catch ( error ) {
                                     log_error( 'cannot find tweet_url in tweet element', tweet );
                                 }
                             }
                             
-                            fullname_container = tweet.querySelector( 'a[role="link"] [dir="auto"] > span' );
-                            fullname = ( fullname_container ) ? get_text_from_element( fullname_container ).trim() : '';
-                            username_container = ( fullname_container ) ? search_ancestor_by_attribute( fullname_container, 'role', 'link' ) : null;
-                            username = ( username_container ) ? new URL( username_container.href ).pathname.replace( /^\//, '' ) : '';
+                            if ( is_new_ui_tweet( tweet ) ) {
+                                ( { fullname, username } = get_user_info_on_new_ui( tweet ) );
+                            }
+                            else {
+                                fullname_container = tweet.querySelector( 'a[role="link"] [dir="auto"] > span' );
+                                fullname = ( fullname_container ) ? get_text_from_element( fullname_container ).trim() : '';
+                                username_container = ( fullname_container ) ? search_ancestor_by_attribute( fullname_container, 'role', 'link' ) : null;
+                                username = ( username_container ) ? new URL( username_container.href ).pathname.replace( /^\//, '' ) : '';
+                            }
                         }
                         else {
                             tweet_link = tweet.querySelector( 'a[rel="url"][href^="https://twitter.com/"],a[rel="url"][href^="/"]' );
@@ -4293,7 +4409,7 @@ function initialize( user_options ) {
                             tweet_url = tweet_link && tweet_link.href;
                             if ( ! tweet_url ) {
                                 try {
-                                    tweet_url = tweet.querySelector( 'a[role="link"][href$="/photo/1"]' ).href.replace( /\/photo\/1$/, '' );
+                                    tweet_url = tweet.querySelector( 'a[href$="/photo/1"]' ).href.replace( /\/photo\/1$/, '' );
                                 }
                                 catch ( error ) {
                                     log_error( 'cannot find tweet_url in tweet element', tweet );
@@ -4383,7 +4499,7 @@ function initialize( user_options ) {
                             tweet_url = tweet_link && tweet_link.href;
                             if ( ! tweet_url ) {
                                 try {
-                                    tweet_url = tweet.querySelector( 'a[role="link"][href$="/photo/1"]' ).href.replace( /\/photo\/1$/, '' );
+                                    tweet_url = tweet.querySelector( 'a[href$="/photo/1"]' ).href.replace( /\/photo\/1$/, '' );
                                 }
                                 catch ( error ) {
                                     log_error( 'cannot find tweet_url in tweet element', tweet );
@@ -4495,7 +4611,8 @@ function initialize( user_options ) {
                             button_container.style.marginTop = '4px';
                         }
                         else if ( is_react_twitter() ) {
-                            var previous_element = button_container.previousSibling;
+                            // ※ 新UIでは React のコメントノード(<!--/$-->)が直前にある場合があるため、要素ノードを参照
+                            var previous_element = button_container.previousElementSibling;
                             
                             if ( previous_element ) {
                                 if ( ( previous_element.tagName == 'A' ) && ( previous_element.getAttribute( 'role' ) == 'link' ) ) {
@@ -4535,7 +4652,10 @@ function initialize( user_options ) {
                     if ( img.classList.contains( SCRIPT_NAME + '_touched' ) ) {
                         fire_event( img, 'remove-image-events' );
                     }
-                    
+
+                    // 新UI: 画像は inert で、上に <a aria-label="View media"> が覆いかぶさっているため、そちらでクリックを受ける
+                    var click_target = ( is_new_ui_tweet( tweet ) && get_media_link_on_new_ui( img ) ) || img;
+
                     var open_target_image = ( function () {
                         var lock_event = false;
                         
@@ -4549,7 +4669,7 @@ function initialize( user_options ) {
                                 // [Alt] / [option] キー押下時には、デフォルト動作を実施
                                 lock_event = true;
                                 event.preventDefault();
-                                img.click();
+                                click_target.click();
                                 return;
                             }
                             
@@ -4582,13 +4702,13 @@ function initialize( user_options ) {
                     
                     function remove_image_events( event ) {
                         remove_event( img, 'remove-image-events', remove_image_events );
-                        remove_event( img, 'click', open_target_image );
+                        remove_event( click_target, 'click', open_target_image );
                         img.classList.remove( SCRIPT_NAME + '_touched' );
                     } // end of remove_image_events()
                     
                     
                     if ( ! has_some_classes( img, 'med-origlink' ) ) {
-                        add_event( img, 'click', open_target_image );
+                        add_event( click_target, 'click', open_target_image );
                         add_event( img, 'remove-image-events', remove_image_events );
                     }
                     
@@ -4669,7 +4789,12 @@ function initialize( user_options ) {
                 }
                 return false;
             } );
-            
+
+            // [2026.11] 新UI (A/Bテスト): <article> に role / data-testid が無く、primaryColumn も無い場合がある
+            tweet_list = tweet_list.concat( get_new_ui_tweets( node ).filter( ( article ) => {
+                return article.querySelector( NEW_UI_MEDIA_IMG_SELECTOR ) && ( !! add_open_button( article ) );
+            } ) );
+
             log_debug( '*** added button number: ', tweet_list.length );
         }
         else {
@@ -4970,6 +5095,21 @@ function initialize( user_options ) {
                     }
                 }
                 button = get_button( target_tweet );
+            }
+
+            if ( ! button ) {
+                // [2026.11] 新UI: フォーカス中のツイート、または個別ツイートページの対象ツイートを探す
+                const
+                    active_element = d.activeElement,
+                    location_tweet_id = get_tweet_id_from_tweet_url( location.href );
+
+                target_tweet = active_element?.closest( 'article' ) || active_element?.closest( '[data-navigation-stop]' )?.querySelector( 'article' );
+                button = get_button( target_tweet );
+
+                if ( ( ! button ) && location_tweet_id ) {
+                    target_tweet = get_new_ui_tweets( d ).find( ( article ) => get_tweet_id_from_tweet_url( get_tweet_link_on_new_ui( article )?.href ?? '' ) == location_tweet_id );
+                    button = get_button( target_tweet );
+                }
             }
         }
         else {

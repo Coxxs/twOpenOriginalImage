@@ -8,6 +8,9 @@
 
 ## Version History
 
+### 0.1.23
+- Initial support for new Twitter (X) UI
+
 ### 0.1.22
 - Handle URLs like `/media/example.jpg?name=orig` correctly
 
