@@ -4,7 +4,7 @@
 // @namespace       http://furyu.hatenablog.com/
 // @author          furyu
 // @license         MIT
-// @version         0.1.23
+// @version         0.1.24
 // @include         http://twitter.com/*
 // @include         https://twitter.com/*
 // @include         https://x.com/*
@@ -961,19 +961,22 @@ function is_tweet_detail_on_react_twitter( tweet ) {
 
 
 // ----- [2026.11] 新UI (A/Bテスト) 対応 -----
-// 新UIの特徴: <article> に role / data-testid が無い、エンゲージメントボタンに [data-engagement-action]、
-// 画像は <div inert> 内にあり、兄弟要素の <a href=".../photo/N" aria-label="View media"> が覆いかぶさっている
+// 新UIの特徴: <article> に role="article" / data-testid が無い、エンゲージメントボタンに [data-engagement-action]
+// ページによって構造が異なる:
+//   - <article> (role 無し)。画像は <div inert> 内にあり、兄弟要素の <a href=".../photo/N" aria-label="View media"> が覆いかぶさっている
+//   - <div role="article" data-navigation-stop> 内の <article role="none">。画像は <a href=".../photo/N"> で直接包まれている
 var NEW_UI_MEDIA_IMG_SELECTOR = 'img[src*="//pbs.twimg.com/media/"]',
     NEW_UI_MEDIA_LINK_SELECTOR = 'a[href*="/photo/"]';
 
 
 function is_new_ui_tweet( tweet ) {
-    return ( tweet?.tagName == 'ARTICLE' ) && ( ! tweet.hasAttribute( 'role' ) ) && ( !! tweet.querySelector( '[data-engagement-action]' ) );
+    // 旧UIの <article role="article"> は除外 (新UIはページにより role 無し / role="none")
+    return ( tweet?.tagName == 'ARTICLE' ) && ( tweet.getAttribute( 'role' ) != 'article' ) && ( !! tweet.querySelector( '[data-engagement-action]' ) );
 } // end of is_new_ui_tweet()
 
 
 function get_new_ui_tweets( node ) {
-    return to_array( node.querySelectorAll( 'article:not([role])' ) ).filter( is_new_ui_tweet );
+    return to_array( node.querySelectorAll( 'article:not([role="article"])' ) ).filter( is_new_ui_tweet );
 } // end of get_new_ui_tweets()
 
 

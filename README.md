@@ -8,6 +8,9 @@
 
 ## Version History
 
+### 0.1.24
+- Fix for new Twitter (X) UI
+
 ### 0.1.23
 - Initial support for new Twitter (X) UI
 
